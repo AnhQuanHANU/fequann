@@ -1,19 +1,24 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import Link from "next/link";
+import { useState, useEffect, useRef } from "react";
+import type { ChangeEvent, FormEvent } from "react";
+import { useRouter, usePathname } from "next/navigation";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
+import { Playfair_Display, Inter } from "next/font/google";
+import Link from "next/link";
 import { Search, User, ShoppingCart, Bell, Globe, LogOut } from "lucide-react";
 
 export default function Header() {
-    const [searchQuery, setSearchQuery] = useState("");
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-    const [isLoggedIn, setIsLoggedIn] = useState(false);
+    const [isCartOpen, setIsCartOpen] = useState(false);
+    const [isLoggedIn, setIsLoggedIn] = useState(false); // Default false, will check localStorage
+    const [avatar, setAvatar] = useState("/images/avatar-placeholder.jpg");
     const [userMenuOpen, setUserMenuOpen] = useState(false);
-    const searchRef = useRef<HTMLDivElement>(null);
+    const [searchQuery, setSearchQuery] = useState("");
+    const dropdownRef = useRef<HTMLDivElement>(null);
     const userMenuRef = useRef<HTMLDivElement>(null);
     const router = useRouter();
+    const pathname = usePathname();
 
     const allProducts = [
         {
@@ -96,7 +101,7 @@ export default function Header() {
 
     useEffect(() => {
         function handleClickOutside(event: MouseEvent) {
-            if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
+            if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
                 setIsDropdownOpen(false);
             }
             if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
@@ -105,14 +110,51 @@ export default function Header() {
         }
         document.addEventListener("mousedown", handleClickOutside);
 
+        const handleAvatarUpdate = (e: any) => {
+            if (e.detail) setAvatar(e.detail);
+        };
+        window.addEventListener('avatarUpdated', handleAvatarUpdate as EventListener);
+
         // Check login status
         const token = localStorage.getItem("token");
-        if (token) {
+        if (token && !isLoggedIn) {
             setIsLoggedIn(true);
+            // Fetch profile data for avatar
+            fetch("http://localhost:8000/auth/me", {
+                headers: { "Authorization": `Bearer ${token}` }
+            })
+            .then(res => res.ok ? res.json() : Promise.reject(res))
+            .then(data => {
+                if (data.profile?.avatar_view_url) {
+                    setAvatar(data.profile.avatar_view_url);
+                }
+            })
+            .catch(() => {
+                // Ignore fetch failure (e.g., backend down) to avoid Next.js error overlay
+                console.log("Backend not reachable for avatar fetch.");
+            });
         }
 
-        return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, []);
+        return () => {
+            document.removeEventListener("mousedown", handleClickOutside);
+            window.removeEventListener('avatarUpdated', handleAvatarUpdate as EventListener);
+        };
+    }, [isLoggedIn]);
+
+    // Auto-close dropdown on route change
+    useEffect(() => {
+        setUserMenuOpen(false);
+        setIsDropdownOpen(false);
+        setIsCartOpen(false);
+    }, [pathname]);
+
+    const handleSearchSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (searchQuery.trim()) {
+            setIsDropdownOpen(false);
+            router.push(`/user/search?q=${encodeURIComponent(searchQuery.trim())}`);
+        }
+    };
 
     const handleLogout = () => {
         localStorage.removeItem("token");
@@ -123,23 +165,6 @@ export default function Header() {
 
     return (
         <div className="w-full">
-            {/* --- TOP BAR --- */}
-            <div className="bg-gray-100 py-1.5 px-8 flex justify-between items-center text-xs text-gray-500">
-                <div className="flex gap-4">
-                    <Link href="/seller" className="hover:text-blue-600 transition">
-                        Seller Center
-                    </Link>
-                </div>
-                <div className="flex gap-4 items-center">
-                    <Link href="/notifications" className="flex items-center gap-1 hover:text-blue-600 transition">
-                        <Bell className="w-3 h-3" /> Notifications
-                    </Link>
-                    <div className="flex items-center gap-1 cursor-pointer hover:text-blue-600 transition">
-                        <Globe className="w-3 h-3" /> Language
-                    </div>
-                </div>
-            </div>
-
             {/* --- MAIN HEADER --- */}
             <header className="bg-white px-8 py-4 flex items-center justify-between border-b border-gray-100">
                 {/* Logo */}
@@ -148,8 +173,8 @@ export default function Header() {
                 </Link>
 
                 {/* Search Bar */}
-                <div className="flex-1 max-w-2xl mx-8 relative" ref={searchRef}>
-                    <div className="flex border-2 border-blue-600 rounded-md overflow-hidden h-10 bg-white">
+                <div className="flex-1 max-w-2xl mx-8 relative" ref={dropdownRef}>
+                    <form onSubmit={handleSearchSubmit} className="flex border-2 border-blue-600 rounded-md overflow-hidden h-10 bg-white">
                         <input
                             type="text"
                             placeholder="Search fashion hats..."
@@ -163,10 +188,10 @@ export default function Header() {
                                 if (searchQuery.length > 0) setIsDropdownOpen(true);
                             }}
                         />
-                        <button className="bg-blue-600 px-6 flex items-center justify-center hover:bg-blue-700 transition">
-                            <Link href="/user/search"><Search className="w-4 h-4 text-white" /></Link>
+                        <button type="submit" className="bg-blue-600 px-6 flex items-center justify-center hover:bg-blue-700 transition">
+                            <Search className="w-4 h-4 text-white" />
                         </button>
-                    </div>
+                    </form>
 
                     {/* Search Dropdown */}
                     {isDropdownOpen && (
@@ -175,7 +200,7 @@ export default function Header() {
                                 <ul className="py-2">
                                     {filteredProducts.map((product, idx) => (
                                         <li key={idx} className="hover:bg-gray-50 border-b border-gray-50 last:border-0 transition">
-                                            <Link href="/user/productdetail" className="flex items-center gap-3 px-4 py-2" onClick={() => setIsDropdownOpen(false)}>
+                                            <Link href={`/user/productdetail/${idx + 1}`} className="flex items-center gap-3 px-4 py-2" onClick={() => setIsDropdownOpen(false)}>
                                                 <div className="relative w-12 h-12 rounded overflow-hidden bg-gray-100 flex-shrink-0">
                                                     <Image src={product.image} alt={product.name} fill className="object-cover" />
                                                 </div>
@@ -195,7 +220,7 @@ export default function Header() {
                                     <div className="bg-gray-100 p-3 rounded-full mb-3">
                                         <Search className="w-6 h-6 text-gray-400" />
                                     </div>
-                                    <p className="text-sm">No products found matching "<span className="font-semibold text-gray-700">{searchQuery}</span>"</p>
+                                    <p className="text-sm">No products found matching &quot;<span className="font-semibold text-gray-700">{searchQuery}</span>&quot;</p>
                                     <p className="text-xs mt-1 text-gray-400">Try checking your spelling or use more general terms</p>
                                 </div>
                             )}
@@ -212,7 +237,7 @@ export default function Header() {
                                 className="flex items-center gap-2 hover:opacity-80 transition focus:outline-none"
                             >
                                 <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center border border-blue-200 overflow-hidden shadow-sm">
-                                    <Image src="/images/avatar-placeholder.jpg" alt="User Avatar" width={40} height={40} className="object-cover" />
+                                    <Image src={avatar} alt="User Avatar" width={40} height={40} className="object-cover w-full h-full" />
                                 </div>
                             </button>
                             

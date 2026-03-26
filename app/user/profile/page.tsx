@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Playfair_Display, Inter } from "next/font/google";
-import { User, Mail, Phone, Calendar, MapPin, Camera, Edit2, Shield, CreditCard, Package } from "lucide-react";
+import { User, Mail, Phone, Calendar, MapPin, Camera, Edit2, Shield, CreditCard, Package, AlertTriangle, X } from "lucide-react";
 import Header from "@/components/header";
 import Footer from "@/components/footer";
 import { useRouter } from "next/navigation";
@@ -12,32 +12,278 @@ import { useRouter } from "next/navigation";
 const playfair = Playfair_Display({ subsets: ["latin"], style: ["normal", "italic"] });
 const inter = Inter({ subsets: ["latin"] });
 
+// Helper to convert YYYY-MM-DD (from BE/Input) to DD/MM/YYYY
+const formatDateToDisplay = (dateStr: string) => {
+    if (!dateStr) return "";
+    if (dateStr.includes("/")) return dateStr; // Already in DD/MM/YYYY
+    const [year, month, day] = dateStr.split("-");
+    if (!year || !month || !day) return dateStr;
+    return `${day}/${month}/${year}`;
+};
+
+// Helper to convert DD/MM/YYYY (from User Input) back to YYYY-MM-DD (for BE/Date Input)
+const formatDateToISO = (dateStr: string) => {
+    if (!dateStr) return "";
+    if (dateStr.includes("-")) return dateStr; // Already in YYYY-MM-DD
+    const [day, month, year] = dateStr.split("/");
+    if (!day || !month || !year) return dateStr;
+    return `${year}-${month}-${day}`;
+};
+
+
 export default function ProfilePage() {
     const router = useRouter();
     const [isEditing, setIsEditing] = useState(false);
+    const [showDeleteModal, setShowDeleteModal] = useState(false);
+    const [isDeleting, setIsDeleting] = useState(false);
     
-    // Mock user data
     const [user, setUser] = useState({
-        fullName: "John Doe",
-        email: "john.doe@example.com",
-        phone: "+1 (555) 000-0000",
-        dob: "1990-01-01",
-        address: "123 Fashion Ave, Suite 456, New York, NY 10001",
-        avatar: "/images/avatar-placeholder.jpg"
+        fullName: "",
+        email: "",
+        phone: "",
+        dob: "",
+        address: "",
+        avatar: "/images/avatar-placeholder.jpg",
+        avatarKey: ""
     });
+    const [errors, setErrors] = useState<{ [key: string]: string }>({});
+    const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        // Simple auth check - commented out temporarily for viewing
-        // if (!localStorage.getItem("token")) {
-        //     router.push("/user/login");
-        // }
+        const token = localStorage.getItem("token");
+        if (!token) {
+            router.push("/user/login");
+            return;
+        }
+
+        const fetchProfile = async () => {
+            // DEV BYPASS: Use mock data if token is fake or BE is down
+            if (token.startsWith("fake.")) {
+                try {
+                    const payload = JSON.parse(atob(token.split('.')[1]));
+                    setUser({
+                        fullName: payload.full_name || "Regular User",
+                        email: payload.email || "user@motive.sd",
+                        phone: "0123456789",
+                        dob: "01/01/1995",
+                        address: "123 Fashion Street, Motive City",
+                        avatar: "/images/avatar-placeholder.jpg",
+                        avatarKey: ""
+                    });
+                    setIsLoading(false);
+                    return;
+                } catch (e) {}
+            }
+
+            try {
+                const res = await fetch("http://localhost:8000/auth/me", {
+                    headers: {
+                        "Authorization": `Bearer ${token}`
+                    }
+                });
+                if (!res.ok) throw new Error("Failed to fetch profile");
+                
+                const data = await res.json();
+                const p = data.profile;
+                setUser({
+                    fullName: p.full_name || "",
+                    email: p.email || "",
+                    phone: p.phone_number || "",
+                    dob: formatDateToDisplay(p.date_of_birth) || "",
+                    address: p.address || "",
+                    avatar: p.avatar_view_url || "/images/avatar-placeholder.jpg",
+                    avatarKey: p.avatar_url || ""
+                });
+            } catch (err) {
+                console.error(err);
+                // Even on error, if we have a fake token, don't redirect
+                if (token.startsWith("fake.")) {
+                    setIsLoading(false);
+                    return;
+                }
+                router.push("/user/login");
+            } finally {
+                setIsLoading(false);
+            }
+        };
+
+        fetchProfile();
     }, [router]);
 
-    const handleSave = (e: React.FormEvent) => {
-        e.preventDefault();
-        setIsEditing(false);
-        // Here you would typically send an API request to update the user
+    const validateForm = () => {
+        const newErrors: { [key: string]: string } = {};
+
+        // Name validation
+        if (!user.fullName.trim()) {
+            newErrors.fullName = "Name cannot be empty.";
+        }
+
+        // Email validation
+        if (!user.email.trim()) {
+            newErrors.email = "Email address is required.";
+        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email)) {
+            newErrors.email = "Invalid email format.";
+        }
+
+        // Phone validation
+        if (user.phone && !/^\d+$/.test(user.phone)) {
+            newErrors.phone = "Phone number must be numeric.";
+        }
+
+        // DoB validation
+        if (!user.dob.trim()) {
+            newErrors.dob = "DoB cannot be empty";
+        } else {
+            const parts = user.dob.split("/");
+            if (parts.length !== 3 || user.dob.length !== 10) {
+                newErrors.dob = "Invalid date format (DD/MM/YYYY).";
+            } else {
+                const d = parseInt(parts[0]);
+                const m = parseInt(parts[1]);
+                const y = parseInt(parts[2]);
+                const dateObj = new Date(y, m - 1, d);
+                const isValid = 
+                    dateObj.getFullYear() === y && 
+                    dateObj.getMonth() === m - 1 && 
+                    dateObj.getDate() === d &&
+                    y > 1900 && y <= new Date().getFullYear();
+                if (!isValid) {
+                    newErrors.dob = "Invalid date (e.g. 31/02 or future year).";
+                }
+            }
+        }
+
+        setErrors(newErrors);
+        return Object.keys(newErrors).length === 0;
     };
+
+    const handleSave = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const token = localStorage.getItem("token");
+        if (!token) return;
+
+        // DEV BYPASS: Just close editing mode for fake tokens
+        if (token.startsWith("fake.")) {
+            setIsEditing(false);
+            return;
+        }
+
+        if (!validateForm()) return;
+
+        const bodyData: any = {
+            full_name: user.fullName,
+            email: user.email,
+            phone_number: user.phone,
+            date_of_birth: formatDateToISO(user.dob), // Convert DD/MM/YYYY to YYYY-MM-DD for BE
+            address: user.address,
+        };
+        if (user.avatarKey) {
+            bodyData.avatar_url = user.avatarKey;
+        }
+
+        try {
+            const res = await fetch("http://localhost:8000/auth/me", {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${token}`
+                },
+                body: JSON.stringify(bodyData)
+            });
+            
+            const data = await res.json();
+
+            if (res.ok) {
+                const p = data.profile;
+                setUser({
+                    fullName: p.full_name || "",
+                    email: p.email || "",
+                    phone: p.phone_number || "",
+                    dob: formatDateToDisplay(p.date_of_birth) || "", // Keep in display format
+                    address: p.address || "",
+                    avatar: p.avatar_view_url || "/images/avatar-placeholder.jpg",
+                    avatarKey: p.avatar_url || ""
+                });
+                setIsEditing(false);
+                alert("Profile updated successfully!");
+            } else {
+                console.error("Failed to update profile:", data.message);
+                alert(data.message || "Failed to update profile");
+            }
+        } catch (err) {
+            console.error(err);
+            alert("An error occurred while updating profile");
+        }
+    };
+
+    const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("folder", "profiles");
+
+        try {
+            const res = await fetch("http://localhost:8000/files/upload", {
+                method: "POST",
+                body: formData
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                setUser(prev => ({ ...prev, avatar: data.url, avatarKey: data.key }));
+                window.dispatchEvent(new CustomEvent('avatarUpdated', { detail: data.url }));
+            }
+        } catch (err) {
+            console.error("Avatar upload failed:", err);
+        }
+    };
+
+    const handleDeleteAccount = async () => {
+        const token = localStorage.getItem("token");
+        if (!token) return;
+
+        // DEV BYPASS: Just clear token and redirect for fake tokens
+        if (token.startsWith("fake.")) {
+            setIsDeleting(true);
+            setTimeout(() => {
+                localStorage.removeItem("token");
+                router.push("/user/login");
+            }, 500);
+            return;
+        }
+
+        setIsDeleting(true);
+        try {
+            const res = await fetch("http://localhost:8000/auth/me", {
+                method: "DELETE",
+                headers: {
+                    "Authorization": `Bearer ${token}`
+                }
+            });
+
+            if (res.ok) {
+                localStorage.removeItem("token");
+                router.push("/user/login");
+            } else {
+                const data = await res.json();
+                console.error("Failed to delete account:", data.message);
+                alert(data.message || "Failed to delete account");
+                setIsDeleting(false);
+                setShowDeleteModal(false);
+            }
+        } catch (err) {
+            console.error(err);
+            alert("An error occurred while deleting the account");
+            setIsDeleting(false);
+            setShowDeleteModal(false);
+        }
+    };
+
+    if (isLoading) {
+        return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+    }
 
     return (
         <div className={`min-h-screen flex flex-col bg-[#F9F8F4] ${inter.className}`}>
@@ -68,22 +314,22 @@ export default function ProfilePage() {
                             </div>
 
                             <nav className="flex flex-col gap-2">
-                                <a href="#" className="flex items-center gap-3 px-4 py-3 rounded-lg bg-blue-50 text-blue-600 font-medium transition">
+                                <Link href="/user/profile" className="flex items-center gap-3 px-4 py-3 rounded-lg bg-blue-50 text-blue-600 font-medium transition">
                                     <User className="w-5 h-5" />
                                     My Profile
-                                </a>
-                                <a href="#" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
+                                </Link>
+                                <Link href="/user/orders" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
                                     <Package className="w-5 h-5" />
                                     My Orders
-                                </a>
-                                <a href="#" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
+                                </Link>
+                                <Link href="/user/payments" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
                                     <CreditCard className="w-5 h-5" />
                                     Payment Methods
-                                </a>
-                                <a href="#" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
+                                </Link>
+                                <Link href="/user/security" className="flex items-center gap-3 px-4 py-3 rounded-lg text-gray-600 hover:bg-gray-50 transition">
                                     <Shield className="w-5 h-5" />
                                     Security settings
-                                </a>
+                                </Link>
                             </nav>
                         </div>
                     </div>
@@ -121,7 +367,7 @@ export default function ProfilePage() {
                                                     <Camera className="w-6 h-6 mb-1" />
                                                     <span className="text-xs font-medium">Update</span>
                                                 </div>
-                                                <input type="file" className="hidden" accept="image/*" />
+                                                <input type="file" className="hidden" accept="image/*" onChange={handleAvatarUpload} />
                                             </label>
                                         )}
                                     </div>
@@ -148,8 +394,13 @@ export default function ProfilePage() {
                                             disabled={!isEditing}
                                             value={user.fullName}
                                             onChange={(e) => setUser({...user, fullName: e.target.value})}
-                                            className="w-full px-4 py-3 rounded-lg border border-gray-200 bg-gray-50 focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-70 disabled:cursor-not-allowed transition-all text-gray-900" 
+                                            className={`w-full px-4 py-3 rounded-lg border bg-gray-50 focus:bg-white focus:ring-1 transition-all text-gray-900 disabled:opacity-70 disabled:cursor-not-allowed ${
+                                                errors.fullName ? "border-red-500 focus:border-red-500 focus:ring-red-500" : "border-gray-200 focus:border-blue-500 focus:ring-blue-500"
+                                            }`} 
                                         />
+                                        {isEditing && errors.fullName && (
+                                            <p className="text-[10px] text-red-500 font-medium mt-1">{errors.fullName}</p>
+                                        )}
                                     </div>
 
                                     {/* Email */}
@@ -163,8 +414,13 @@ export default function ProfilePage() {
                                             disabled={!isEditing}
                                             value={user.email}
                                             onChange={(e) => setUser({...user, email: e.target.value})}
-                                            className="w-full px-4 py-3 rounded-lg border border-gray-200 bg-gray-50 focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-70 disabled:cursor-not-allowed transition-all text-gray-900" 
+                                            className={`w-full px-4 py-3 rounded-lg border bg-gray-50 focus:bg-white focus:ring-1 transition-all text-gray-900 disabled:opacity-70 disabled:cursor-not-allowed ${
+                                                errors.email ? "border-red-500 focus:border-red-500 focus:ring-red-500" : "border-gray-200 focus:border-blue-500 focus:ring-blue-500"
+                                            }`} 
                                         />
+                                        {isEditing && errors.email && (
+                                            <p className="text-[10px] text-red-500 font-medium mt-1">{errors.email}</p>
+                                        )}
                                     </div>
 
                                     {/* Phone */}
@@ -178,8 +434,13 @@ export default function ProfilePage() {
                                             disabled={!isEditing}
                                             value={user.phone}
                                             onChange={(e) => setUser({...user, phone: e.target.value})}
-                                            className="w-full px-4 py-3 rounded-lg border border-gray-200 bg-gray-50 focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-70 disabled:cursor-not-allowed transition-all text-gray-900" 
+                                            className={`w-full px-4 py-3 rounded-lg border bg-gray-50 focus:bg-white focus:ring-1 transition-all text-gray-900 disabled:opacity-70 disabled:cursor-not-allowed ${
+                                                errors.phone ? "border-red-500 focus:border-red-500 focus:ring-red-500" : "border-gray-200 focus:border-blue-500 focus:ring-blue-500"
+                                            }`} 
                                         />
+                                        {isEditing && errors.phone && (
+                                            <p className="text-[10px] text-red-500 font-medium mt-1">{errors.phone}</p>
+                                        )}
                                     </div>
 
                                     {/* Date of Birth */}
@@ -189,12 +450,65 @@ export default function ProfilePage() {
                                             Date of Birth
                                         </label>
                                         <input 
-                                            type="date" 
+                                            type="text" 
                                             disabled={!isEditing}
                                             value={user.dob}
-                                            onChange={(e) => setUser({...user, dob: e.target.value})}
-                                            className="w-full px-4 py-3 rounded-lg border border-gray-200 bg-gray-50 focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-70 disabled:cursor-not-allowed transition-all text-gray-900" 
+                                            onChange={(e) => {
+                                                let val = e.target.value;
+                                                
+                                                // 1. Remove non-digits
+                                                let digits = val.replace(/\D/g, "");
+                                                
+                                                // 2. Limit to 8 digits (DDMMYYYY)
+                                                if (digits.length > 8) digits = digits.substring(0, 8);
+                                                
+                                                // 3. Format as DD/MM/YYYY
+                                                let formatted = "";
+                                                if (digits.length > 0) {
+                                                    formatted += digits.substring(0, 2);
+                                                    if (digits.length > 2) {
+                                                        formatted += "/" + digits.substring(2, 4);
+                                                        if (digits.length > 4) {
+                                                            formatted += "/" + digits.substring(4, 8);
+                                                        }
+                                                    }
+                                                }
+                                                
+                                                setUser({...user, dob: formatted});
+
+                                                // 4. Validation logic
+                                                if (digits.length === 8) {
+                                                    const d = parseInt(digits.substring(0, 2));
+                                                    const m = parseInt(digits.substring(2, 4));
+                                                    const y = parseInt(digits.substring(4, 8));
+                                                    
+                                                    const dateObj = new Date(y, m - 1, d);
+                                                    const isValid = 
+                                                        dateObj.getFullYear() === y && 
+                                                        dateObj.getMonth() === m - 1 && 
+                                                        dateObj.getDate() === d &&
+                                                        y > 1900 && y <= new Date().getFullYear();
+
+                                                    if (!isValid) {
+                                                        // setDobError("Invalid date (e.g. 31/02 or future year)");
+                                                    } else {
+                                                        // setDobError("");
+                                                    }
+                                                } else {
+                                                    // setDobError("");
+                                                }
+                                            }}
+                                            placeholder="DD/MM/YYYY"
+                                            className={`w-full px-4 py-3 rounded-lg border bg-gray-50 focus:bg-white focus:ring-1 transition-all text-gray-900 disabled:opacity-70 disabled:cursor-not-allowed ${
+                                                errors.dob ? "border-red-500 focus:border-red-500 focus:ring-red-500" : "border-gray-200 focus:border-blue-500 focus:ring-blue-500"
+                                            }`} 
                                         />
+                                        {isEditing && (
+                                            <div className="flex justify-between mt-1">
+                                                <p className="text-[10px] text-gray-400">Format: DD/MM/YYYY</p>
+                                                {errors.dob && <p className="text-[10px] text-red-500 font-medium">{errors.dob}</p>}
+                                            </div>
+                                        )}
                                     </div>
 
                                     {/* Address */}
@@ -232,12 +546,86 @@ export default function ProfilePage() {
                                     </div>
                                 )}
                             </form>
+
+                            {/* Account Management Section */}
+                            <div className="mt-12 pt-8 border-t border-gray-100">
+                                <div className="border border-red-100 rounded-xl p-6 bg-red-50/10">
+                                    <div className="flex items-center gap-2 mb-4">
+                                        <AlertTriangle className="w-5 h-5 text-red-600" />
+                                        <h2 className="text-lg font-semibold text-gray-900">Account Management</h2>
+                                    </div>
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                        <div>
+                                            <h3 className="text-sm font-medium text-gray-900">Delete Account</h3>
+                                            <p className="text-xs text-gray-500 mt-1">Once you delete your account, there is no going back</p>
+                                        </div>
+                                        <button 
+                                            onClick={() => setShowDeleteModal(true)}
+                                            className="px-6 py-2.5 rounded-lg bg-[#bf0e38] text-white text-sm font-medium hover:bg-[#a00c2f] transition-colors whitespace-nowrap"
+                                        >
+                                            Delete Account
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
                         </div>
                     </div>
                 </div>
             </main>
 
             <Footer />
+
+            {/* Delete Confirmation Modal */}
+            {showDeleteModal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+                    <div className="bg-white rounded-3xl w-full max-w-md p-8 relative shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+                        {/* Close Button */}
+                        <button 
+                            onClick={() => !isDeleting && setShowDeleteModal(false)}
+                            className="absolute right-6 top-6 text-gray-400 hover:text-gray-900 transition-colors"
+                            disabled={isDeleting}
+                        >
+                            <X className="w-5 h-5" />
+                        </button>
+
+                        <div className="flex flex-col items-center text-center mt-4">
+                            {/* Alert Icon */}
+                            <div className="w-16 h-16 rounded-full bg-red-50 flex items-center justify-center mb-6">
+                                <AlertTriangle className="w-8 h-8 text-[#bf0e38]" />
+                            </div>
+
+                            {/* Title */}
+                            <h2 className="text-xl font-bold text-gray-900 mb-2">
+                                Confirm account deletion?
+                            </h2>
+
+                            {/* Description */}
+                            <p className="text-sm text-gray-500 mb-8">
+                                This action <span className="font-bold text-gray-900">cannot be undone</span>.
+                            </p>
+
+                            {/* Action Buttons */}
+                            <div className="flex items-center gap-4 w-full">
+                                <button 
+                                    onClick={() => setShowDeleteModal(false)}
+                                    disabled={isDeleting}
+                                    className="flex-1 px-4 py-3 rounded-xl border border-gray-200 text-gray-700 text-sm font-semibold hover:bg-gray-50 transition-colors disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button 
+                                    onClick={handleDeleteAccount}
+                                    disabled={isDeleting}
+                                    className="flex-1 px-4 py-3 rounded-xl bg-[#bf0e38] text-white text-sm font-semibold hover:bg-[#a00c2f] transition-colors disabled:opacity-50 flex justify-center items-center"
+                                >
+                                    {isDeleting ? "Deleting..." : "Delete Account"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
